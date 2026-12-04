@@ -106,7 +106,7 @@ void trata_pedido(Estado *estado, const char *corpo) {
         estado->pedidos[livre].peso = peso;
         estado->pedidos[livre].distancia = distancia;
         estado->pedidos[livre].valor = valor;
-        printf("\n[ADMIN] Pedido %d registado: %s -> %s (%.1f km, %.2f euros)\n", id, origem, destino, distancia, valor);
+        //printf("\n[ADMIN] Pedido %d registado: %s -> %s (%.1f km, %.2f euros)\n", id, origem, destino, distancia, valor);
     }
 
     pthread_mutex_unlock(&estado->mutex);
@@ -187,18 +187,61 @@ void inicia_tarifador(Tarifador *tar, const char *bindir){
     }
 }
 
+void trata_registo(Estado *estado, const char *corpo) {
+    int pid;
+    char nome[50];
+
+    if (sscanf(corpo, "%d %49s", &pid, nome) != 2) {
+        fprintf(stderr, "[Aviso] Registo invalido ignorado: %s\n", corpo);
+        return;
+    }
+
+    pthread_mutex_lock(&estado->mutex);
+
+    int livre = -1;
+    int ativos = 0;
+    int repetido = 0;
+
+    for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+        if (!estado->estafetas[i].ativo) {
+            if (livre == -1) livre = i;
+            continue;
+        }
+        ativos++;
+        if (strcmp(estado->estafetas[i].nome, nome) == 0) repetido = 1;
+    }
+
+    if (repetido) {
+        printf("\n[Admin] Registo de '%s' recusado: nome ja em uso.\n", nome);
+    } else if (ativos >= estado->max_estafetas) {
+        printf("\n[Admin] Registo de '%s' recusado: central cheia.\n", nome);
+    } else {
+        estado->estafetas[livre].ativo = 1;
+        estado->estafetas[livre].pid = pid;
+        strcpy(estado->estafetas[livre].nome, nome);
+        printf("\n[Admin] Estafeta '%s' registado (pid %d).\n", nome, pid);
+    }
+
+    pthread_mutex_unlock(&estado->mutex);
+}
+
 void *thread_le_pipe(void *arg) {
     Estado *estado = arg;
     int fd = estado->fd_pipe;
     char tipo[12];
-    char corpo[50];
+    char corpo[51];
 
     while (read(fd, tipo, sizeof(tipo)) == sizeof(tipo)) {
+        if (read(fd, corpo, 50) != 50) {   
+            break;
+        }
+        tipo[sizeof(tipo) - 1] = '\0';
+        corpo[50] = '\0';
+
         if (strcmp(tipo, "pedido") == 0) {
-            if (read(fd, corpo, sizeof(corpo)) != sizeof(corpo)) {
-                break;
-            }
             trata_pedido(estado, corpo);
+        } else if (strcmp(tipo, "RegistoEst") == 0) {
+            trata_registo(estado, corpo);
         } else {
             printf("\n[Pipe] Mensagem desconhecida: %s\n", tipo);
         }
@@ -265,6 +308,15 @@ int main(int argc, char *argv[]){
         }
     }
 
+    if (config.max_estafetas < 1) {
+        fprintf(stderr, "[Erro] MAXESTAFETAS tem de ser pelo menos 1.\n");
+        exit(EXIT_FAILURE);
+    }
+    
+    if (config.max_estafetas > LIMITE_ESTAFETAS) {
+        config.max_estafetas = LIMITE_ESTAFETAS;
+    }
+
     // Apenas para testar se tudo carregou bem
     printf("=== Parametros Carregados ===\n");
     printf("Max Estafetas: %d\n", config.max_estafetas);
@@ -306,6 +358,7 @@ int main(int argc, char *argv[]){
     Estado estado = {0};              
     estado.tar = &tar;
     estado.fd_pipe = fd_pipe;
+    estado.max_estafetas = config.max_estafetas;
     pthread_mutex_init(&estado.mutex, NULL);
 
     pthread_t t_pipe;
@@ -363,6 +416,39 @@ int main(int argc, char *argv[]){
             printf("Valor total das entregas: %.2f euros\n", config.valor_total);
             printf("--------------------\n");
                     
+        } else if(strcmp(comando, "pedidos") == 0){
+            pthread_mutex_lock(&estado.mutex);
+
+            printf("--- PEDIDOS ---\n");
+            int n=0;
+            for (int i=0; i < MAX_PEDIDOS; i++){
+                Pedido *p = &estado.pedidos[i];
+                if(p->estado == LIVRE)
+                    continue;
+
+                printf("%d: %s -> %s, %.1f kg, %.1f km, %.2f euros [%s]\n", p->id, p->origem, p->destino, p->peso, p->distancia, p->valor, p->estado == POR_ATRIBUIR ? "por atribuir" : "em curso");
+                n++;
+            }
+            if (n == 0) printf("Sem pedidos.\n");
+            printf("---------------\n");
+
+            pthread_mutex_unlock(&estado.mutex);
+
+        } else if (strcmp(comando, "estafetas") == 0) {
+            pthread_mutex_lock(&estado.mutex);
+
+            printf("--- ESTAFETAS ---\n");
+            int n = 0;
+            for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+                if (!estado.estafetas[i].ativo) continue;
+                printf("%s (pid %d)\n", estado.estafetas[i].nome, estado.estafetas[i].pid);
+                n++;
+            }
+            if (n == 0) printf("Sem estafetas.\n");
+            printf("-----------------\n");
+
+            pthread_mutex_unlock(&estado.mutex);
+
         } else {
             printf("[Erro] Comando desconhecido.\n");
         }

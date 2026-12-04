@@ -8,6 +8,7 @@
 #define DEFAULT_MAXESTAFETAS 10
 #define DEFAULT_PRAZOACEITA 30
 #define MAX_PEDIDOS 30
+#define LIMITE_ESTAFETAS 20
 
 typedef struct{
     int pipe_ct[2]; //pipe direção central - tarifador, ou seja, central escreve (1) tarifador lê (0)
@@ -33,11 +34,17 @@ typedef struct {
     char tipo[12];
 } MsgGenerica;
 
-// Estrutura obrigatória do pedido gerado
+// Estafeta -> central (e todas as mensagens do CENTRAL_PIPE)
 typedef struct {
-    char tipo[12];  
-    char corpo[50]; 
-} MsgPedido;
+    char tipo[12];
+    char corpo[50];
+} Mensagem;
+
+// Central -> estafeta (pipe privado do estafeta)
+typedef struct {
+    char tipo[12];
+    char corpo[200];
+} MsgCentral;
 
 typedef struct {
     char tipo[12];
@@ -70,11 +77,21 @@ typedef struct {
 } Pedido;
 
 typedef struct {
+    int ativo;            
+    char nome[50];
+    pid_t pid;
+} Estafeta;
+
+typedef struct {
     Tarifador *tar;
-    int fd_pipe;                  
+    int fd_pipe;    
+    int max_estafetas;  
+    Estafeta estafetas[LIMITE_ESTAFETAS];            
     Pedido pedidos[MAX_PEDIDOS];
     int total_recebidos;
     pthread_mutex_t mutex;       
 } Estado;
+
+
 
 #endif // CENTRAL_H
