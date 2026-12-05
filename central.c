@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <pthread.h>
+#include <time.h>
 
 #include "central.h"
 
@@ -142,11 +143,14 @@ void trata_pedido(Estado *estado, const char *corpo) {
 
         estado->pedidos[livre].estafeta = -1;
         estado->pedidos[livre].ja_atribuido = 0;
+        estado->pedidos[livre].limite = time(NULL) + estado->prazo_aceita;
+        estado->pedidos[livre].restante = 0;
         //printf("\n[ADMIN] Pedido %d registado: %s -> %s (%.1f km, %.2f euros)\n", id, origem, destino, distancia, valor);
 
         char texto[200];
         formata_anuncio(&estado->pedidos[livre], texto, sizeof(texto));
         anuncia(estado, texto);
+        pthread_cond_signal(&estado->cond);
     }
 
     pthread_mutex_unlock(&estado->mutex);
@@ -259,6 +263,7 @@ void cmd_aceita(Estado *estado, int idx, int fd, const char *corpo) {
             Pedido *p = &estado->pedidos[pos];
             p->estado = EM_CURSO;
             p->estafeta = idx;
+            p->restante = (int)(p->limite - time(NULL));
             e->pedido = pos;
             if (!p->ja_atribuido) {
                 p->ja_atribuido = 1;
@@ -399,10 +404,12 @@ void *thread_estafeta(void *arg) {
             if (saiu_com_sai) {
                 p->estado = POR_ATRIBUIR;
                 p->estafeta = -1;
+                p->limite = time(NULL) + p->restante;
 
                 char texto[200];
                 formata_anuncio(p, texto, sizeof(texto));
                 anuncia(estado, texto);
+                pthread_cond_signal(&estado->cond);
             } else {
                 p->estado = LIVRE;
                 estado->total_perdidos++;
@@ -515,6 +522,38 @@ void *thread_le_pipe(void *arg) {
     return NULL;
 }
 
+void *thread_prazos(void *arg) {
+    Estado *estado = arg;
+
+    pthread_mutex_lock(&estado->mutex);
+    while (1) {
+        time_t agora = time(NULL);
+        time_t proximo = 0;                   
+
+        for (int i = 0; i < MAX_PEDIDOS; i++) {
+            Pedido *p = &estado->pedidos[i];
+            if (p->estado != POR_ATRIBUIR)
+                continue;
+
+            if (p->limite <= agora) {          
+                printf("\n[Admin] Pedido %d expirou.\n", p->id);
+                p->estado = LIVRE;
+                estado->total_expirados++;
+            } else if (proximo == 0 || p->limite < proximo) {
+                proximo = p->limite;          
+            }
+        }
+
+        if (proximo == 0) {
+            pthread_cond_wait(&estado->cond, &estado->mutex);
+        } else {
+            struct timespec ate = { proximo, 0 };
+            pthread_cond_timedwait(&estado->cond, &estado->mutex, &ate);
+        }
+    }
+    return NULL;
+}
+
 int main(int argc, char *argv[]){
     Tarifador tar;
     ConfigCentral config;
@@ -579,6 +618,11 @@ int main(int argc, char *argv[]){
         config.max_estafetas = LIMITE_ESTAFETAS;
     }
 
+    if (config.prazo_aceita < 1) {
+        fprintf(stderr, "[Erro] PRAZOACEITA tem de ser pelo menos 1.\n");
+        exit(EXIT_FAILURE);
+    }
+
     // Apenas para testar se tudo carregou bem
     printf("=== Parametros Carregados ===\n");
     printf("Max Estafetas: %d\n", config.max_estafetas);
@@ -623,9 +667,19 @@ int main(int argc, char *argv[]){
     estado.max_estafetas = config.max_estafetas;
     pthread_mutex_init(&estado.mutex, NULL);
 
+    estado.prazo_aceita = config.prazo_aceita;
+    pthread_cond_init(&estado.cond, NULL);
+
     pthread_t t_pipe;
     if (pthread_create(&t_pipe, NULL, thread_le_pipe, &estado) != 0) {
         perror("[Erro] Falha ao criar a thread do pipe");
+        encerra_tarifador(&tar);
+        exit(EXIT_FAILURE);
+    }
+
+     pthread_t t_prazos;
+    if (pthread_create(&t_prazos, NULL, thread_prazos, &estado) != 0) {
+        perror("[Erro] Falha ao criar a thread dos prazos");
         encerra_tarifador(&tar);
         exit(EXIT_FAILURE);
     }
@@ -672,13 +726,14 @@ int main(int argc, char *argv[]){
             int concluidos = estado.total_concluidos;
             float valor_total = estado.valor_total;
             int perdidos = estado.total_perdidos;
+            int expirados = estado.total_expirados;
             pthread_mutex_unlock(&estado.mutex);
 
             printf("\n--- ESTATISTICAS ---\n");
             printf("Pedidos recebidos: %d\n", recebidos);
             printf("Pedidos atribuidos: %d\n", atribuidos);
             printf("Pedidos concluidos: %d\n", concluidos);
-            printf("Pedidos expirados: 0\n");
+            printf("Pedidos expirados: %d\n", expirados);
             printf("Pedidos perdidos: %d\n", perdidos);
             printf("Valor total das entregas: %.2f euros\n", valor_total);
             printf("--------------------\n");
@@ -722,6 +777,16 @@ int main(int argc, char *argv[]){
 
             pthread_mutex_unlock(&estado.mutex);
 
+        } else if (strcmp(comando, "prazo") == 0){
+            int n;
+            if (sscanf(linha, "prazo %d", &n) == 1 && n>0){
+                pthread_mutex_lock(&estado.mutex);
+                estado.prazo_aceita = n;
+                pthread_mutex_unlock(&estado.mutex);
+                printf("[Admin] Novo prazo de aceitacao: %d segundos.\n", n);
+            } else{
+                printf("[Erro] Usa: prazo <segundos>\n");
+            }
         } else {
             printf("[Erro] Comando desconhecido.\n");
         }

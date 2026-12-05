@@ -3,6 +3,7 @@
 
 #include <sys/types.h>
 #include <pthread.h>
+#include <time.h>
 
 
 #define DEFAULT_MAXESTAFETAS 10
@@ -73,6 +74,8 @@ typedef struct {
     float valor;
     int estafeta;
     int ja_atribuido;
+    time_t limite;    
+    int restante;
 } Pedido;
 
 typedef struct {
@@ -96,7 +99,10 @@ typedef struct {
     int total_atribuidos;
     int total_concluidos;
     float valor_total;  
-    int total_perdidos;     
+    int total_perdidos;
+    int prazo_aceita;
+    int total_expirados;
+    pthread_cond_t cond;     
 } Estado;
 
 
