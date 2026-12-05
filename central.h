@@ -23,10 +23,7 @@ typedef struct {
     int prazo_aceita;
     char *bindir;        
     char *central_pipe; 
-    
-    int total_pedidos;
-    int total_concluidos;
-    float valor_total;
+
 } ConfigCentral;
 
 // 3. Estruturas das mensagens
@@ -74,12 +71,18 @@ typedef struct {
     float peso;
     float distancia;
     float valor;
+    int estafeta;
+    int ja_atribuido;
 } Pedido;
 
 typedef struct {
     int ativo;            
     char nome[50];
     pid_t pid;
+    int fd_escreve;
+    int pedido;
+    float ganhos;
+    int entregas;
 } Estafeta;
 
 typedef struct {
@@ -89,7 +92,11 @@ typedef struct {
     Estafeta estafetas[LIMITE_ESTAFETAS];            
     Pedido pedidos[MAX_PEDIDOS];
     int total_recebidos;
-    pthread_mutex_t mutex;       
+    pthread_mutex_t mutex;
+    int total_atribuidos;
+    int total_concluidos;
+    float valor_total;  
+    int total_perdidos;     
 } Estado;
 
 
